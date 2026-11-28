@@ -165,7 +165,7 @@ async function renew(
   }
 }
 
-async function runWorker(options: TunnelOptions, signal: AbortSignal): Promise<void> {
+export async function runWorker(options: TunnelOptions, signal: AbortSignal): Promise<void> {
   // Ending the worker releases lwIP's timer, sockets and WASM memory together.
   const worker = new Worker(new URL("./worker.ts", import.meta.url), { workerData: options });
   const stop = () => {

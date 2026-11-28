@@ -5,6 +5,7 @@ import { parseArgs, styleText } from "node:util";
 import { UnsupportedLogin } from "./adapter.ts";
 import { serve } from "./client.ts";
 import { credentialStore, loadConfig, portNumber, saveConfig } from "./config.ts";
+import { connectDirect, readToken } from "./direct.ts";
 import type { Config } from "./config.ts";
 import { AuthenticationError, Controller, serverOrigin } from "./controller.ts";
 import { hostName } from "./dns.ts";
@@ -23,6 +24,8 @@ const USAGE = `Usage:
                    [--add-host name=address]...
                    [--forward port:host:hostport[/udp]]...
                    [--log-level error|warn|info|debug]
+  openenlink connect --gateway host:port --user name [--server-name name] [--dns ip]
+                     [--bind 127.0.0.1] [--port 1088] [--log-level level] < token
   openenlink nc host port [--port 1088]
   openenlink status
   openenlink logout`;
@@ -238,6 +241,42 @@ async function main(): Promise<void> {
     });
     // systemd counts exit status 0 as a clean stop; Ctrl+C ends with its signal, as at a prompt.
     if (stopped === "SIGINT") throw new Interrupted(stopped);
+    return;
+  }
+
+  if (command === "connect") {
+    const { values } = parseArgs({
+      args,
+      options: {
+        bind: { type: "string" },
+        dns: { type: "string" },
+        gateway: { type: "string" },
+        "log-level": { type: "string" },
+        port: { type: "string" },
+        "server-name": { type: "string" },
+        user: { type: "string" },
+      },
+    });
+    const logLevel = log.LEVELS.find((level) => level === (values["log-level"] ?? "info"));
+    if (!logLevel) throw new UsageError("--log-level needs error, warn, info or debug");
+    if (!values.gateway || !values.user) throw new UsageError("connect needs --gateway and --user");
+    const host = values.bind ?? "127.0.0.1";
+    if (!/^127\.|^::1$/.test(host)) throw new UsageError("connect binds a loopback address only");
+    log.setLevel(logLevel);
+    const token = await readToken(process.stdin);
+    const controller = new AbortController();
+    process.once("SIGINT", () => controller.abort());
+    process.once("SIGTERM", () => controller.abort());
+    const options = {
+      gateway: values.gateway,
+      host,
+      logLevel,
+      port: portNumber(values.port ?? 1088),
+      user: values.user,
+      ...(values["server-name"] ? { serverName: values["server-name"] } : {}),
+      ...(values.dns ? { dns: values.dns } : {}),
+    };
+    await connectDirect(options, token, controller.signal);
     return;
   }
 
