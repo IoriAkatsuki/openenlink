@@ -13,12 +13,19 @@ export function hostName(host: string): string {
   return domainToASCII(host).toLowerCase().replace(/\.$/, "");
 }
 
+// How long a name that failed to resolve keeps failing without asking the gateway again.
+const FAILURE_TTL_MS = 60_000;
+
 export class Resolver {
   private readonly stack: NetworkStack;
   private readonly server: string;
   // Fixed addresses, keyed by hostName, that answer before the gateway's DNS.
   private readonly hosts: ReadonlyMap<string, string>;
   private readonly cache = new Map<string, { address: string; expires: number }>();
+  // Names that failed to resolve. Without this every retry asks the gateway again, and a client
+  // that receives the late SOCKS failure (Chrome) reconnects at once: hundreds of queries a second
+  // for a name that has only an AAAA record.
+  private readonly failures = new Map<string, { error: Error; expires: number }>();
 
   constructor(stack: NetworkStack, server: string, hosts: ReadonlyMap<string, string> = new Map()) {
     this.stack = stack;
@@ -40,7 +47,22 @@ export class Resolver {
       log.debug(`[DNS] ${original} --> ${cached.address} (cached)`);
       return cached.address;
     }
+    const failed = this.failures.get(original);
+    if (failed && failed.expires > Date.now()) throw failed.error;
 
+    try {
+      return await this.resolve(original, signal);
+    } catch (error) {
+      // A cancelled lookup says nothing about the name; a timeout may pass.
+      if (error instanceof Error && !/cancelled|timed out/.test(error.message)) {
+        if (this.failures.size >= 256) this.failures.delete(this.failures.keys().next().value!);
+        this.failures.set(original, { error, expires: Date.now() + FAILURE_TTL_MS });
+      }
+      throw error;
+    }
+  }
+
+  private async resolve(original: string, signal: AbortSignal): Promise<string> {
     let name = original;
     let ttl = Infinity;
     const seen = new Set<string>();
