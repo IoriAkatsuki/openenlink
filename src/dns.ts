@@ -16,6 +16,10 @@ export function hostName(host: string): string {
 // How long a name that failed to resolve keeps failing without asking the gateway again.
 const FAILURE_TTL_MS = 60_000;
 
+// An answer about the name itself (no IPv4 address, NXDOMAIN, a broken CNAME chain), as opposed to
+// a cancelled lookup, a timeout, a SERVFAIL or a local socket error, which may pass on a retry.
+class NameError extends Error {}
+
 export class Resolver {
   private readonly stack: NetworkStack;
   private readonly server: string;
@@ -25,7 +29,9 @@ export class Resolver {
   // Names that failed to resolve. Without this every retry asks the gateway again, and a client
   // that receives the late SOCKS failure (Chrome) reconnects at once: hundreds of queries a second
   // for a name that has only an AAAA record.
-  private readonly failures = new Map<string, { error: Error; expires: number }>();
+  private readonly failures = new Map<string, { message: string; expires: number }>();
+  // Lookups in flight, so a burst of connections to one name sends one query.
+  private readonly pending = new Map<string, Promise<string>>();
 
   constructor(stack: NetworkStack, server: string, hosts: ReadonlyMap<string, string> = new Map()) {
     this.stack = stack;
@@ -48,15 +54,27 @@ export class Resolver {
       return cached.address;
     }
     const failed = this.failures.get(original);
-    if (failed && failed.expires > Date.now()) throw failed.error;
+    if (failed) {
+      if (failed.expires > Date.now()) throw new NameError(failed.message);
+      this.failures.delete(original);
+    }
 
+    signal.throwIfAborted();
+    let lookup = this.pending.get(original);
+    if (!lookup) {
+      // Shared by every caller, so one closing its connection must not cancel the others; each
+      // query still times out on its own.
+      lookup = this.resolve(original, new AbortController().signal).finally(() =>
+        this.pending.delete(original),
+      );
+      this.pending.set(original, lookup);
+    }
     try {
-      return await this.resolve(original, signal);
+      return await lookup;
     } catch (error) {
-      // A cancelled lookup says nothing about the name; a timeout may pass.
-      if (error instanceof Error && !/cancelled|timed out/.test(error.message)) {
+      if (error instanceof NameError) {
         if (this.failures.size >= 256) this.failures.delete(this.failures.keys().next().value!);
-        this.failures.set(original, { error, expires: Date.now() + FAILURE_TTL_MS });
+        this.failures.set(original, { message: error.message, expires: Date.now() + FAILURE_TTL_MS });
       }
       throw error;
     }
@@ -67,7 +85,7 @@ export class Resolver {
     let ttl = Infinity;
     const seen = new Set<string>();
     for (let query = 0; query < 8; query++) {
-      if (seen.has(name)) throw new Error("Internal DNS returned a CNAME loop");
+      if (seen.has(name)) throw new NameError("Internal DNS returned a CNAME loop");
       seen.add(name);
       const response = await this.query(name, signal);
       const answers = response.answers ?? [];
@@ -93,9 +111,9 @@ export class Resolver {
         ttl = Math.min(ttl, alias.ttl ?? 0);
       }
       if (name === requested)
-        throw new Error(`Internal DNS returned no IPv4 address for ${original}`);
+        throw new NameError(`Internal DNS returned no IPv4 address for ${original}`);
     }
-    throw new Error("Internal DNS returned too many CNAME redirects");
+    throw new NameError("Internal DNS returned too many CNAME redirects");
   }
 
   private async query(name: string, signal: AbortSignal): Promise<packet.DecodedPacket> {
@@ -139,7 +157,10 @@ export class Resolver {
         if (response.type !== "response" || response.questions?.[0]?.name.toLowerCase() !== name)
           continue;
         const rcode = data.readUInt16BE(2) & 15;
-        if (rcode !== 0) throw new Error(`Internal DNS returned RCODE ${rcode} for ${name}`);
+        if (rcode !== 0) {
+          const message = `Internal DNS returned RCODE ${String(rcode)} for ${name}`;
+          throw rcode === 3 ? new NameError(message) : new Error(message); // 3 is NXDOMAIN
+        }
         if (response.flag_tc) throw new Error(`Internal DNS response was truncated for ${name}`);
         return response;
       }

@@ -10,7 +10,11 @@ import { Resolver } from "../src/dns.ts";
 type Answer = { type: "A" | "AAAA"; data: string };
 
 // A stack whose DNS server answers every query from a table and counts the queries it receives.
-function fakeStack(answers: Map<string, Answer[]>, rcode = 0): { stack: NetworkStack; queries: string[] } {
+function fakeStack(
+  answers: Map<string, Answer[]>,
+  rcode = 0,
+  delay = 0,
+): { stack: NetworkStack; queries: string[] } {
   const queries: string[] = [];
   const udp = {
     open: () => {
@@ -34,8 +38,10 @@ function fakeStack(answers: Map<string, Answer[]>, rcode = 0): { stack: NetworkS
             questions: query.questions,
             type: "response",
           });
-          pending.push({ data, host: message.host, port: 53 });
-          wake?.();
+          setTimeout(() => {
+            pending.push({ data, host: message.host, port: 53 });
+            wake?.();
+          }, delay);
         },
       });
       return Promise.resolve({ close: () => Promise.resolve(), readable, writable });
@@ -80,4 +86,62 @@ test("still resolves and caches IPv4 names", async () => {
   assert.equal(await resolver.lookup("ok.test", signal), "10.1.2.3");
   assert.equal(await resolver.lookup("ok.test", signal), "10.1.2.3");
   assert.equal(queries.length, 1);
+});
+
+test("does not cache a SERVFAIL, which may pass on a retry", async () => {
+  const { queries, stack } = fakeStack(new Map(), 2);
+  const resolver = new Resolver(stack, "10.0.0.53");
+  await assert.rejects(resolver.lookup("flaky.test", signal), /RCODE 2/);
+  await assert.rejects(resolver.lookup("flaky.test", signal), /RCODE 2/);
+  assert.equal(queries.length, 2);
+});
+
+test("does not cache a failure from the local stack", async () => {
+  let opens = 0;
+  const stack = {
+    udp: {
+      open: () => {
+        opens++;
+        return Promise.reject(new Error("failed to open udp socket"));
+      },
+    },
+  } as unknown as NetworkStack;
+  const resolver = new Resolver(stack, "10.0.0.53");
+  await assert.rejects(resolver.lookup("busy.test", signal), /udp socket/);
+  await assert.rejects(resolver.lookup("busy.test", signal), /udp socket/);
+  assert.equal(opens, 2);
+});
+
+test("a caller that already gave up neither queries nor caches", async () => {
+  const { queries, stack } = fakeStack(new Map([["ok.test", [{ data: "10.1.2.3", type: "A" }]]]));
+  const resolver = new Resolver(stack, "10.0.0.53");
+  const aborted = new AbortController();
+  aborted.abort();
+  await assert.rejects(resolver.lookup("ok.test", aborted.signal));
+  assert.equal(await resolver.lookup("ok.test", signal), "10.1.2.3");
+  assert.equal(queries.length, 1);
+});
+
+test("concurrent lookups of one name share a single query", async () => {
+  const { queries, stack } = fakeStack(
+    new Map([["v6only.test", [{ data: "2606:4700::1", type: "AAAA" }]]]),
+    0,
+    20,
+  );
+  const resolver = new Resolver(stack, "10.0.0.53");
+  const results = await Promise.allSettled(
+    Array.from({ length: 10 }, () => resolver.lookup("v6only.test", signal)),
+  );
+  assert.ok(results.every((result) => result.status === "rejected"));
+  assert.deepEqual(queries, ["v6only.test"]);
+});
+
+test("a cached failure is a fresh error each time", async () => {
+  const { stack } = fakeStack(new Map());
+  const resolver = new Resolver(stack, "10.0.0.53");
+  const first = await resolver.lookup("gone.test", signal).catch((error: unknown) => error);
+  const second = await resolver.lookup("gone.test", signal).catch((error: unknown) => error);
+  assert.ok(first instanceof Error && second instanceof Error);
+  assert.notEqual(first, second);
+  assert.equal(first.message, second.message);
 });
