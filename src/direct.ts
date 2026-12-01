@@ -35,8 +35,14 @@ export async function readToken(input: Readable): Promise<string> {
 }
 
 export function parseGateway(value: string, serverName?: string): Gateway {
-  const endpoint = new URL("https://" + value);
-  if (endpoint.username || endpoint.password || endpoint.pathname !== "/" || endpoint.search)
+  const endpoint = URL.parse("https://" + value);
+  if (
+    !endpoint ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.pathname !== "/" ||
+    endpoint.search
+  )
     throw new Error("--gateway needs host:port");
   const host = endpoint.hostname.replace(/^\[|\]$/g, "");
   if (serverName !== undefined && isIP(serverName))
@@ -51,7 +57,8 @@ export async function connectDirect(
 ): Promise<void> {
   if (!options.user || Buffer.byteLength(options.user) > 255)
     throw new Error("--user needs 1 to 255 bytes");
-  if (options.dns !== undefined && !isIPv4(options.dns)) throw new Error("--dns needs an IPv4 address");
+  if (options.dns !== undefined && !isIPv4(options.dns))
+    throw new Error("--dns needs an IPv4 address");
   const gateway = {
     ...parseGateway(options.gateway, options.serverName),
     ...(options.dns ? { dns: options.dns } : {}),

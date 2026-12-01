@@ -9,6 +9,8 @@ openenlink serve [--bind 127.0.0.1] [--port 1088] [--proxy-user name]
                  [--add-host name=address]...
                  [--forward port:host:hostport[/udp]]...
                  [--log-level error|warn|info|debug]
+openenlink connect --gateway host:port --user name [--server-name name] [--dns address]
+                   [--bind 127.0.0.1] [--port 1088] [--log-level error|warn|info|debug]
 openenlink nc host port [--port 1088]
 openenlink status
 openenlink logout
@@ -132,6 +134,18 @@ openenlink serve --proxy-user alice
 ```
 
 `serve` reads the proxy password from the terminal, or one line from standard input. Clients then connect with `socks5h://alice:password@127.0.0.1:1088` or `http://alice:password@127.0.0.1:1088`.
+
+## Start the tunnel from another program
+
+`connect` runs one tunnel with a gateway, an identity and a tunnel token that another program obtained, for example from a controller that `login` does not support. It reads the token from standard input, so the token never shows in the process list, and serves the same local proxy as `serve`.
+
+```sh
+printf '%s' "$TOKEN" | openenlink connect --gateway vpn.example.edu:443 --user student
+```
+
+`--server-name` sets the TLS server name when `--gateway` is an address. `--dns` gives the internal resolver when the gateway assigns one that does not answer. `--bind` takes a loopback address only, as the proxy has no password.
+
+`connect` does not renew the token or reconnect. It exits with status 1 when the tunnel ends, and the program that started it fetches a new token and runs it again.
 
 ## SSH and other TCP connections
 

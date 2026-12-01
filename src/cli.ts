@@ -5,9 +5,9 @@ import { parseArgs, styleText } from "node:util";
 import { UnsupportedLogin } from "./adapter.ts";
 import { serve } from "./client.ts";
 import { credentialStore, loadConfig, portNumber, saveConfig } from "./config.ts";
-import { connectDirect, readToken } from "./direct.ts";
 import type { Config } from "./config.ts";
 import { AuthenticationError, Controller, serverOrigin } from "./controller.ts";
+import { connectDirect, readToken } from "./direct.ts";
 import { hostName } from "./dns.ts";
 import type { Forward } from "./forward.ts";
 import { showImage } from "./image.ts";
@@ -24,8 +24,8 @@ const USAGE = `Usage:
                    [--add-host name=address]...
                    [--forward port:host:hostport[/udp]]...
                    [--log-level error|warn|info|debug]
-  openenlink connect --gateway host:port --user name [--server-name name] [--dns ip]
-                     [--bind 127.0.0.1] [--port 1088] [--log-level level] < token
+  openenlink connect --gateway host:port --user name [--server-name name] [--dns address]
+                     [--bind 127.0.0.1] [--port 1088] [--log-level error|warn|info|debug]
   openenlink nc host port [--port 1088]
   openenlink status
   openenlink logout`;
