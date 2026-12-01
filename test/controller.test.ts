@@ -103,7 +103,12 @@ await test("Controller distinguishes expired authorization from malformed replie
     host: "gateway.example.test",
     port: 443,
   });
-  for (const value of ["gateway.example.test/path", "user@gateway.example.test", "gateway.test#x"])
+  for (const value of [
+    "gateway.example.test/path",
+    "user@gateway.example.test",
+    "gateway.test#x",
+    "gateway.test:0",
+  ])
     assert.throws(() => gatewayEndpoint(value), /Invalid gateway endpoint/);
 });
 

@@ -5,10 +5,10 @@ import { parseArgs, styleText } from "node:util";
 import packageJson from "../package.json" with { type: "json" };
 
 import { UnsupportedLogin } from "./adapter.ts";
-import { serve } from "./client.ts";
+import { serve, serveOnce } from "./client.ts";
 import { credentialStore, loadConfig, portNumber, saveConfig } from "./config.ts";
 import type { Config } from "./config.ts";
-import { AuthenticationError, Controller, serverOrigin } from "./controller.ts";
+import { AuthenticationError, Controller, gatewayEndpoint, serverOrigin } from "./controller.ts";
 import { hostName } from "./dns.ts";
 import type { Forward } from "./forward.ts";
 import { showImage } from "./image.ts";
@@ -17,6 +17,7 @@ import { login, pastedLogin } from "./login.ts";
 import type { SignIn } from "./login.ts";
 import { nc } from "./nc.ts";
 import { Interrupted, ask, askPaste, askSecret } from "./prompt.ts";
+import type { ListenOptions } from "./worker.ts";
 
 const USAGE = `Usage:
   openenlink login [https://vpn.example.edu] [--user name] [--remember] [--browser]
@@ -25,6 +26,8 @@ const USAGE = `Usage:
                    [--add-host name=address]...
                    [--forward port:host:hostport[/udp]]...
                    [--log-level error|warn|info|debug]
+  openenlink serve --gateway host:port --user name [--dns address] [--server-name name]
+                   [the options above except --proxy-user]
   openenlink nc host port [--port 1088]
   openenlink status
   openenlink logout
@@ -178,10 +181,14 @@ async function main(): Promise<void> {
       options: {
         "add-host": { multiple: true, type: "string" },
         bind: { type: "string" },
+        dns: { type: "string" },
         forward: { multiple: true, type: "string" },
+        gateway: { type: "string" },
         "log-level": { type: "string" },
         port: { type: "string" },
         "proxy-user": { type: "string" },
+        "server-name": { type: "string" },
+        user: { type: "string" },
       },
     });
     const logLevel = log.LEVELS.find((level) => level === (values["log-level"] ?? "info"));
@@ -212,8 +219,40 @@ async function main(): Promise<void> {
         udp: protocol === "udp",
       });
     }
-    const config = await loadConfig();
-    if (!config) throw new AuthenticationError("Run openenlink login first");
+    let start: (listener: ListenOptions, signal: AbortSignal) => Promise<void>;
+    if (values.gateway === undefined) {
+      if (
+        values.user !== undefined ||
+        values.dns !== undefined ||
+        values["server-name"] !== undefined
+      )
+        throw new UsageError("--user, --dns and --server-name need --gateway");
+      const config = await loadConfig();
+      if (!config) throw new AuthenticationError("Run openenlink login first");
+      start = (listener, signal) => serve(config, listener, signal);
+    } else {
+      // Another program fetched the gateway, the identity and the token.
+      const { dns, "server-name": serverName, user } = values;
+      if (!user) throw new UsageError("--gateway needs --user");
+      if (values["proxy-user"] !== undefined)
+        throw new UsageError("--gateway takes no --proxy-user, as standard input has the token");
+      if (dns !== undefined && !isIPv4(dns)) throw new UsageError("--dns needs an IPv4 address");
+      if (serverName !== undefined && (!hostName(serverName) || isIP(serverName)))
+        throw new UsageError("--server-name needs a host name");
+      let endpoint;
+      try {
+        endpoint = gatewayEndpoint(values.gateway);
+      } catch (error) {
+        throw new UsageError("--gateway needs host:port", { cause: error });
+      }
+      const gateway = {
+        ...endpoint,
+        ...(dns ? { dns } : {}),
+        ...(serverName ? { serverName } : {}),
+      };
+      const session = { gateway, token: await askSecret("Tunnel token: "), user };
+      start = (listener, signal) => serveOnce(session, listener, signal);
+    }
     const username = values["proxy-user"];
     const auth =
       username === undefined ? undefined : (
@@ -222,7 +261,9 @@ async function main(): Promise<void> {
     if (auth && Object.values(auth).some((value) => !value || Buffer.byteLength(value) > 255))
       throw new UsageError("Proxy username and password must be 1 to 255 bytes");
     if (!/^127\.|^::1$/.test(host)) {
-      if (!auth)
+      if (values.gateway !== undefined)
+        log.warn("Other machines can use the proxy without a password");
+      else if (!auth)
         log.warn("Other machines can use the proxy without a password; --proxy-user sets one");
       else if (forwards.length)
         log.warn("Other machines can use the forwarded ports without a password");
@@ -237,7 +278,7 @@ async function main(): Promise<void> {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     const listener = { auth, forwards, host, hosts, logLevel, port };
-    await serve(config, listener, controller.signal).catch((error: unknown) => {
+    await start(listener, controller.signal).catch((error: unknown) => {
       if (!controller.signal.aborted) throw error;
     });
     // systemd counts exit status 0 as a clean stop; Ctrl+C ends with its signal, as at a prompt.

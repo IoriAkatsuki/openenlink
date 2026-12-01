@@ -86,6 +86,23 @@ export async function serve(
   }
 }
 
+// Runs one tunnel with a token that another program fetched. Without the controller there is no
+// new token to reconnect with, so the end of the tunnel ends serve, and that program starts it
+// again.
+export async function serveOnce(
+  session: Session,
+  listener: ListenOptions,
+  signal: AbortSignal,
+): Promise<void> {
+  const worker = new Worker(new URL("./worker.ts", import.meta.url), { workerData: listener });
+  try {
+    await connect(worker, session, listener, signal);
+  } finally {
+    await worker.terminate();
+  }
+  throw new Error("Tunnel closed");
+}
+
 async function session(
   controller: Controller,
   credentials: Credentials,

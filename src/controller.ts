@@ -176,7 +176,8 @@ export function gatewayEndpoint(value: string): { host: string; port: number } {
     endpoint.password ||
     endpoint.pathname !== "/" ||
     endpoint.search ||
-    endpoint.hash
+    endpoint.hash ||
+    endpoint.port === "0"
   ) {
     throw new Error("Invalid gateway endpoint");
   }

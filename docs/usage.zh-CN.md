@@ -9,6 +9,8 @@ openenlink serve [--bind 127.0.0.1] [--port 1088] [--proxy-user name]
                  [--add-host name=address]...
                  [--forward port:host:hostport[/udp]]...
                  [--log-level error|warn|info|debug]
+openenlink serve --gateway host:port --user name [--dns address] [--server-name name]
+                 [the options above except --proxy-user]
 openenlink nc host port [--port 1088]
 openenlink status
 openenlink logout
@@ -133,6 +135,18 @@ openenlink serve --proxy-user alice
 ```
 
 `serve` 从终端读取代理密码，或者从标准输入读取一行。客户端随后使用 `socks5h://alice:password@127.0.0.1:1088` 或 `http://alice:password@127.0.0.1:1088` 连接。
+
+### 使用其他程序取得的 token
+
+有些部署没有 `login` 所用的控制器接口，但其他程序（例如在网页门户登录的程序）仍能取得网关地址、隧道身份和隧道 token。`serve --gateway` 用这些连接，不使用已保存的授权：
+
+```sh
+printf '%s\n' "$TOKEN" | openenlink serve --gateway vpn.example.edu:443 --user student
+```
+
+`serve` 从终端读取 token，或者从标准输入读取一行，因此 token 不会出现在进程列表里。网关分配的内网 DNS 不应答时，用 `--dns` 指定内网 DNS 服务器。`--gateway` 是 IP 地址时，用 `--server-name` 指定 TLS 服务器名。`--bind`、`--port`、`--add-host`、`--forward` 和 `--log-level` 照常可用。`--proxy-user` 不能使用，因为标准输入用来传 token。
+
+token 无法续期，所以 `serve` 只建立一条隧道，隧道结束时以状态 1 退出，由启动它的程序取得新 token 后重新运行。
 
 ## SSH 和其他 TCP 连接
 
