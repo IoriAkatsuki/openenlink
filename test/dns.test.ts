@@ -52,7 +52,7 @@ function fakeStack(
 
 const signal = new AbortController().signal;
 
-test("caches a name without an IPv4 address so repeated lookups fail at once", async () => {
+await test("Cache a name without an IPv4 address so repeated lookups fail at once", async () => {
   const { queries, stack } = fakeStack(
     new Map([["v6only.test", [{ data: "2606:4700::1", type: "AAAA" }]]]),
   );
@@ -62,7 +62,7 @@ test("caches a name without an IPv4 address so repeated lookups fail at once", a
   assert.deepEqual(queries, ["v6only.test"]);
 });
 
-test("caches a nonexistent name", async () => {
+await test("Cache a nonexistent name", async () => {
   const { queries, stack } = fakeStack(new Map(), 3);
   const resolver = new Resolver(stack, "10.0.0.53");
   await assert.rejects(resolver.lookup("missing.test", signal), /RCODE 3/);
@@ -70,7 +70,7 @@ test("caches a nonexistent name", async () => {
   assert.equal(queries.length, 1);
 });
 
-test("asks again once a cached failure expires", async (t) => {
+await test("Ask again once a cached failure expires", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   const { queries, stack } = fakeStack(new Map());
   const resolver = new Resolver(stack, "10.0.0.53");
@@ -80,7 +80,7 @@ test("asks again once a cached failure expires", async (t) => {
   assert.equal(queries.length, 2);
 });
 
-test("still resolves and caches IPv4 names", async () => {
+await test("Still resolve and cache IPv4 names", async () => {
   const { queries, stack } = fakeStack(new Map([["ok.test", [{ data: "10.1.2.3", type: "A" }]]]));
   const resolver = new Resolver(stack, "10.0.0.53");
   assert.equal(await resolver.lookup("ok.test", signal), "10.1.2.3");
@@ -88,7 +88,7 @@ test("still resolves and caches IPv4 names", async () => {
   assert.equal(queries.length, 1);
 });
 
-test("does not cache a SERVFAIL, which may pass on a retry", async () => {
+await test("Leave a SERVFAIL uncached, as it may pass on a retry", async () => {
   const { queries, stack } = fakeStack(new Map(), 2);
   const resolver = new Resolver(stack, "10.0.0.53");
   await assert.rejects(resolver.lookup("flaky.test", signal), /RCODE 2/);
@@ -96,7 +96,7 @@ test("does not cache a SERVFAIL, which may pass on a retry", async () => {
   assert.equal(queries.length, 2);
 });
 
-test("does not cache a failure from the local stack", async () => {
+await test("Leave a failure of the local stack uncached", async () => {
   let opens = 0;
   const stack = {
     udp: {
@@ -112,7 +112,7 @@ test("does not cache a failure from the local stack", async () => {
   assert.equal(opens, 2);
 });
 
-test("a caller that already gave up neither queries nor caches", async () => {
+await test("Neither query nor cache for a caller that already gave up", async () => {
   const { queries, stack } = fakeStack(new Map([["ok.test", [{ data: "10.1.2.3", type: "A" }]]]));
   const resolver = new Resolver(stack, "10.0.0.53");
   const aborted = new AbortController();
@@ -122,7 +122,7 @@ test("a caller that already gave up neither queries nor caches", async () => {
   assert.equal(queries.length, 1);
 });
 
-test("concurrent lookups of one name share a single query", async () => {
+await test("Share one query among concurrent lookups of a name", async () => {
   const { queries, stack } = fakeStack(
     new Map([["v6only.test", [{ data: "2606:4700::1", type: "AAAA" }]]]),
     0,
@@ -136,7 +136,7 @@ test("concurrent lookups of one name share a single query", async () => {
   assert.deepEqual(queries, ["v6only.test"]);
 });
 
-test("a cached failure is a fresh error each time", async () => {
+await test("Throw a fresh error for each cached failure", async () => {
   const { stack } = fakeStack(new Map());
   const resolver = new Resolver(stack, "10.0.0.53");
   const first = await resolver.lookup("gone.test", signal).catch((error: unknown) => error);

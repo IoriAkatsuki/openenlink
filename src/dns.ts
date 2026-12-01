@@ -74,7 +74,10 @@ export class Resolver {
     } catch (error) {
       if (error instanceof NameError) {
         if (this.failures.size >= 256) this.failures.delete(this.failures.keys().next().value!);
-        this.failures.set(original, { message: error.message, expires: Date.now() + FAILURE_TTL_MS });
+        this.failures.set(original, {
+          message: error.message,
+          expires: Date.now() + FAILURE_TTL_MS,
+        });
       }
       throw error;
     }
