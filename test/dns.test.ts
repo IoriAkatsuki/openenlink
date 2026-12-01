@@ -13,6 +13,7 @@ type Answer = { type: "A" | "AAAA"; data: string };
 function fakeStack(
   answers: Map<string, Answer[]>,
   rcode = 0,
+  delay = 0,
 ): { stack: NetworkStack; queries: string[] } {
   const queries: string[] = [];
   const udp = {
@@ -37,8 +38,10 @@ function fakeStack(
             questions: query.questions,
             type: "response",
           });
-          pending.push({ data, host: message.host, port: 53 });
-          wake?.();
+          setTimeout(() => {
+            pending.push({ data, host: message.host, port: 53 });
+            wake?.();
+          }, delay);
         },
       });
       return Promise.resolve({ close: () => Promise.resolve(), readable, writable });
@@ -117,6 +120,20 @@ await test("Neither query nor cache for a caller that already gave up", async ()
   await assert.rejects(resolver.lookup("ok.test", aborted.signal));
   assert.equal(await resolver.lookup("ok.test", signal), "10.1.2.3");
   assert.equal(queries.length, 1);
+});
+
+await test("Share one query among concurrent lookups of a name", async () => {
+  const { queries, stack } = fakeStack(
+    new Map([["v6only.test", [{ data: "2606:4700::1", type: "AAAA" }]]]),
+    0,
+    20,
+  );
+  const resolver = new Resolver(stack, "10.0.0.53");
+  const results = await Promise.allSettled(
+    Array.from({ length: 10 }, () => resolver.lookup("v6only.test", signal)),
+  );
+  assert.ok(results.every((result) => result.status === "rejected"));
+  assert.deepEqual(queries, ["v6only.test"]);
 });
 
 await test("Throw a fresh error for each cached failure", async () => {

@@ -30,6 +30,8 @@ export class Resolver {
   // that receives the late SOCKS failure (Chrome) reconnects at once: hundreds of queries a second
   // for a name that has only an AAAA record.
   private readonly failures = new Map<string, { message: string; expires: number }>();
+  // Lookups in flight, so a burst of connections to one name sends one query.
+  private readonly pending = new Map<string, Promise<string>>();
 
   constructor(stack: NetworkStack, server: string, hosts: ReadonlyMap<string, string> = new Map()) {
     this.stack = stack;
@@ -57,8 +59,18 @@ export class Resolver {
       this.failures.delete(original);
     }
 
+    signal.throwIfAborted();
+    let lookup = this.pending.get(original);
+    if (!lookup) {
+      // Shared by every caller, so one closing its connection must not cancel the others; each
+      // query still times out on its own.
+      lookup = this.resolve(original, new AbortController().signal).finally(() =>
+        this.pending.delete(original),
+      );
+      this.pending.set(original, lookup);
+    }
     try {
-      return await this.resolve(original, signal);
+      return await lookup;
     } catch (error) {
       if (error instanceof NameError) {
         if (this.failures.size >= 256) this.failures.delete(this.failures.keys().next().value!);
