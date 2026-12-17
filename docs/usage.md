@@ -12,6 +12,7 @@ openenlink serve [--bind 127.0.0.1] [--port 1088] [--proxy-user name]
 openenlink nc host port [--port 1088]
 openenlink status
 openenlink logout
+openenlink --version
 ```
 
 The examples call the executable as `openenlink`. When running [from source](building.md), the same arguments follow `npm start --`.

@@ -2,6 +2,8 @@
 import { isIP, isIPv4 } from "node:net";
 import { parseArgs, styleText } from "node:util";
 
+import packageJson from "../package.json" with { type: "json" };
+
 import { UnsupportedLogin } from "./adapter.ts";
 import { serve } from "./client.ts";
 import { credentialStore, loadConfig, portNumber, saveConfig } from "./config.ts";
@@ -25,7 +27,8 @@ const USAGE = `Usage:
                    [--log-level error|warn|info|debug]
   openenlink nc host port [--port 1088]
   openenlink status
-  openenlink logout`;
+  openenlink logout
+  openenlink --version`;
 
 const PASSWORD_ATTEMPTS = 3;
 
@@ -104,6 +107,7 @@ Then paste ${bold("either of these")}:
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === "-h" || command === "--help") return console.log(USAGE);
+  if (command === "-v" || command === "--version") return console.log(packageJson.version);
 
   if (command === "login") {
     const { positionals, values } = parseArgs({

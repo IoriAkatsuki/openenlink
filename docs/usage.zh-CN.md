@@ -12,6 +12,7 @@ openenlink serve [--bind 127.0.0.1] [--port 1088] [--proxy-user name]
 openenlink nc host port [--port 1088]
 openenlink status
 openenlink logout
+openenlink --version
 ```
 
 示例里的可执行文件名是 `openenlink`。[从源码运行](building.md)时，同样的参数跟在 `npm start --` 后面。
