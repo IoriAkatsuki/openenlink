@@ -4,12 +4,10 @@ import { once } from "node:events";
 import { createServer, isIPv6 } from "node:net";
 import type { Socket } from "node:net";
 
-import type { NetworkStack } from "#tcpip";
-
-import type { Resolver } from "./dns.ts";
 import { Flow, address } from "./flow.ts";
 import * as log from "./log.ts";
 import { relay } from "./relay.ts";
+import type { Route } from "./route.ts";
 import { ByteReader } from "./stream.ts";
 
 export type Forward = { port: number; host: string; hostPort: number; udp: boolean };
@@ -23,23 +21,11 @@ const UDP_IDLE = 60_000;
 
 // Listens on bind:port and joins each connection, or each UDP client, to host:hostPort through the
 // tunnel.
-export async function forward(
-  stack: NetworkStack,
-  resolver: Resolver,
-  bind: string,
-  rule: Forward,
-): Promise<Forwarding> {
-  return rule.udp ?
-      forwardUdp(stack, resolver, bind, rule)
-    : forwardTcp(stack, resolver, bind, rule);
+export async function forward(route: Route, bind: string, rule: Forward): Promise<Forwarding> {
+  return rule.udp ? forwardUdp(route, bind, rule) : forwardTcp(route, bind, rule);
 }
 
-async function forwardTcp(
-  stack: NetworkStack,
-  resolver: Resolver,
-  bind: string,
-  rule: Forward,
-): Promise<Forwarding> {
+async function forwardTcp(route: Route, bind: string, rule: Forward): Promise<Forwarding> {
   const clients = new Set<Socket>();
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     clients.add(socket);
@@ -53,6 +39,8 @@ async function forwardTcp(
     const flow = new Flow("TCP", socket);
     flow.to(rule.host, rule.hostPort);
     void (async () => {
+      const { closed, resolver, stack } = await route.take(controller.signal);
+      closed.addEventListener("abort", () => socket.destroy(), { signal: controller.signal });
       const host = await resolver.lookup(rule.host, controller.signal);
       const connection = await stack.tcp.connect({ host, port: rule.hostPort });
       await relay(socket, reader, connection, flow, {});
@@ -82,12 +70,7 @@ async function forwardTcp(
 
 type Session = { send: (data: Buffer) => void; close: () => Promise<void> };
 
-async function forwardUdp(
-  stack: NetworkStack,
-  resolver: Resolver,
-  bind: string,
-  rule: Forward,
-): Promise<Forwarding> {
+async function forwardUdp(route: Route, bind: string, rule: Forward): Promise<Forwarding> {
   const local = createSocket(isIPv6(bind) ? "udp6" : "udp4");
   const controller = new AbortController();
   const sessions = new Map<string, Session>();
@@ -96,7 +79,11 @@ async function forwardUdp(
     const key = `${client.address} ${client.port}`;
     const flow = new Flow("UDP", address(client.address, client.port));
     flow.to(rule.host, rule.hostPort);
+    // Aborts when the session closes. The session closes with the tunnel it went through.
+    const done = new AbortController();
     const ready = (async () => {
+      const { closed, resolver, stack } = await route.take(controller.signal);
+      closed.addEventListener("abort", () => end(), { signal: done.signal });
       const remote = await stack.udp.open();
       try {
         const host = await resolver.lookup(rule.host, controller.signal);
@@ -111,6 +98,7 @@ async function forwardUdp(
     const close = async (error?: unknown) => {
       sessions.delete(key);
       clearTimeout(timer);
+      done.abort();
       flow.end(error);
       const opened = await ready.catch(() => undefined);
       if (!opened) return;

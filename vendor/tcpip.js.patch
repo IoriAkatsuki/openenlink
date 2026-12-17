@@ -248,6 +248,37 @@ index 52e8a78..cf23094 100644
            this.exports.send_tun_interface(handle, packetPtr, packet.length);
          },
          getIPv4Address: () => {
+diff --git a/packages/tcpip/src/stack.ts b/packages/tcpip/src/stack.ts
+index 835b060..c9820c6 100644
+--- a/packages/tcpip/src/stack.ts
++++ b/packages/tcpip/src/stack.ts
+@@ -150,6 +150,10 @@ export class VirtualNetworkStack implements NetworkStack {
+     });
+   }
+ 
++  close() {
++    clearInterval(this.#loopIntervalId);
++  }
++
+   async #init() {
+     const wasi = new WASI(
+       [],
+diff --git a/packages/tcpip/src/types.ts b/packages/tcpip/src/types.ts
+index a30239d..effacf2 100644
+--- a/packages/tcpip/src/types.ts
++++ b/packages/tcpip/src/types.ts
+@@ -156,6 +156,11 @@ export type NetworkStack = {
+   readonly ping: PingApi;
+   readonly interfaces: NetworkInterfaces;
+ 
++  /**
++   * Stops lwIP's timer, so the stack and its WASM memory can be freed.
++   */
++  close(): void;
++
+   /**
+    * @deprecated Use `stack.interfaces.createLoopback()` instead.
+    */
 diff --git a/packages/tcpip/src/util.ts b/packages/tcpip/src/util.ts
 index e44e7e1..e7c590e 100644
 --- a/packages/tcpip/src/util.ts

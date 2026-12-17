@@ -1,4 +1,4 @@
-import { once } from "node:events";
+import { on } from "node:events";
 import { setTimeout } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 
@@ -13,23 +13,14 @@ import {
   tunnelRules,
 } from "./controller.ts";
 import type { CredentialStore, Credentials, RememberedPassword } from "./credentials.ts";
-import type { Forward } from "./forward.ts";
 import * as log from "./log.ts";
 import { WrongPassword, login } from "./login.ts";
-import type { ProxyAuth } from "./proxy.ts";
 import type { Gateway } from "./tunnel.ts";
-import type { TunnelOptions } from "./worker.ts";
+import type { ListenOptions, Session, TunnelEvent } from "./worker.ts";
 
 export async function serve(
   config: Config,
-  listener: {
-    host: string;
-    port: number;
-    auth?: ProxyAuth;
-    hosts: Map<string, string>;
-    forwards: Forward[];
-    logLevel: log.Level;
-  },
+  listener: ListenOptions,
   signal: AbortSignal,
 ): Promise<void> {
   const store = credentialStore(config);
@@ -37,6 +28,7 @@ export async function serve(
   let retry = 1000;
   let gatewayIndex = 0;
   let connected = false;
+  let worker: Worker | undefined;
   try {
     for (;;) {
       signal.throwIfAborted();
@@ -57,8 +49,19 @@ export async function serve(
         );
         connected = true;
         const gateway = gateways[gatewayIndex++ % gateways.length];
+        if (!worker) {
+          // The worker holds the listeners and each tunnel in turn. Ending it releases lwIP's
+          // timers, sockets and WASM memory together.
+          const created = new Worker(new URL("./worker.ts", import.meta.url), {
+            workerData: listener,
+          });
+          created.once("exit", () => {
+            if (worker === created) worker = undefined;
+          });
+          worker = created;
+        }
         const started = Date.now();
-        await runWorker({ gateway, ...listener, token, user }, signal).finally(() => {
+        await connect(worker, { gateway, token, user }, listener, signal).finally(() => {
           lived = Date.now() - started;
         });
       } catch (error) {
@@ -78,6 +81,7 @@ export async function serve(
       retry = Math.min(retry * 2, 30_000);
     }
   } finally {
+    await worker?.terminate();
     await controller.close();
   }
 }
@@ -165,28 +169,30 @@ async function renew(
   }
 }
 
-async function runWorker(options: TunnelOptions, signal: AbortSignal): Promise<void> {
-  // Ending the worker releases lwIP's timer, sockets and WASM memory together.
-  const worker = new Worker(new URL("./worker.ts", import.meta.url), { workerData: options });
-  const stop = () => {
-    void worker.terminate();
-  };
-  signal.addEventListener("abort", stop, { once: true });
-  worker.once("message", () => {
-    const host = options.host.includes(":") ? `[${options.host}]` : options.host;
-    log.info(`Proxy listening on ${host}:${options.port}`);
-    for (const rule of options.forwards) {
+// Starts a tunnel in the worker and returns when it ends.
+async function connect(
+  worker: Worker,
+  session: Session,
+  listener: ListenOptions,
+  signal: AbortSignal,
+): Promise<void> {
+  worker.postMessage(session);
+  for await (const [message] of on(worker, "message", { close: ["exit"], signal })) {
+    const event = message as TunnelEvent;
+    if (event.kind === "ended") {
+      if (event.error) throw new Error(event.error);
+      return;
+    }
+    if (event.kind === "connected") {
+      log.info("Reconnected");
+      continue;
+    }
+    const host = listener.host.includes(":") ? `[${listener.host}]` : listener.host;
+    log.info(`Proxy listening on ${host}:${listener.port}`);
+    for (const rule of listener.forwards) {
       const local = `${host}:${rule.port}${rule.udp ? "/udp" : ""}`;
       log.info(`Forwarding ${local} to ${rule.host}:${rule.hostPort}`);
     }
-  });
-
-  try {
-    const [code] = await once(worker, "exit");
-    if (code !== 0 && !signal.aborted)
-      throw new Error(`Tunnel stopped with status ${String(code)}`);
-  } finally {
-    signal.removeEventListener("abort", stop);
-    await worker.terminate();
   }
+  throw new Error("Tunnel stopped");
 }

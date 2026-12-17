@@ -18,11 +18,12 @@ import { generate } from "selfsigned";
 import { createStack } from "#tcpip";
 
 import { Resolver } from "../src/dns.ts";
-import { markTunnelClosed } from "../src/flow.ts";
+import { endFlows } from "../src/flow.ts";
 import { forward } from "../src/forward.ts";
 import * as log from "../src/log.ts";
 import { ProxyServer } from "../src/proxy.ts";
 import type { ProxyAuth } from "../src/proxy.ts";
+import { Route } from "../src/route.ts";
 import { ByteReader, write } from "../src/stream.ts";
 import { Tunnel } from "../src/tunnel.ts";
 
@@ -195,7 +196,10 @@ async function exercise(): Promise<void> {
     tunnel.dnsServer,
     new Map([["fixed.test", "10.88.0.1"]]),
   );
-  const proxy = await ProxyServer.listen(tunnel.stack, resolver, { host: bind, port: 0 }, auth);
+  const closing = new AbortController();
+  const route = new Route();
+  route.open({ closed: closing.signal, resolver, stack: tunnel.stack });
+  const proxy = await ProxyServer.listen(route, { host: bind, port: 0 }, auth);
   void tunnel.done.catch(() => {});
 
   const credentials = (password: string) => {
@@ -384,7 +388,7 @@ async function exercise(): Promise<void> {
   await logged("info", "UDP", String.raw`closed after \d+s, sent 3 B, received 3 B`);
 
   // A forwarded port joins its clients to one address in the tunnel, over TCP or UDP.
-  const tcpForward = await forward(tunnel.stack, resolver, bind, {
+  const tcpForward = await forward(route, bind, {
     host: "intranet.test",
     hostPort: 8080,
     port: 0,
@@ -398,7 +402,7 @@ async function exercise(): Promise<void> {
   assert.equal(await pipedReader.chunk(), undefined);
   await tcpForward.close();
 
-  const udpForward = await forward(tunnel.stack, resolver, bind, {
+  const udpForward = await forward(route, bind, {
     host: "10.88.0.1",
     hostPort: 8081,
     port: 0,
@@ -447,13 +451,29 @@ async function exercise(): Promise<void> {
     Buffer.concat([Buffer.from([5, 1, 0, 3, host.length]), host, Buffer.from([31, 144])]),
   );
   assert.equal((await heldReader.read(10))[1], 0);
-  markTunnelClosed();
-  await proxy.close();
+  route.close();
+  await endFlows(() => closing.abort());
   await logged(
     "info",
     "TCP",
     String.raw`--> intranet\.test:8080 closed after \d+s \(tunnel closed\), .+`,
   );
+
+  // A connection that comes in while the tunnel reconnects waits for the next tunnel.
+  const waiting = connect(proxy.port, "127.0.0.1");
+  const waitingReader = new ByteReader(waiting);
+  const greeted = handshake(waiting, waitingReader);
+  await sleep(200);
+  route.open({ closed: new AbortController().signal, resolver, stack: tunnel.stack });
+  await greeted;
+  await write(
+    waiting,
+    Buffer.concat([Buffer.from([5, 1, 0, 3, host.length]), host, Buffer.from([31, 144])]),
+  );
+  assert.equal((await waitingReader.read(10))[1], 0);
+  await write(waiting, Buffer.from("again"));
+  assert.deepEqual(await waitingReader.read(5), Buffer.from("again"));
+  await proxy.close();
   tunnel.close();
   parentPort!.postMessage({ dns: true, tcp: true, udp: true });
 }

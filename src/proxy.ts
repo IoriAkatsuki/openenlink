@@ -3,11 +3,9 @@ import { once } from "node:events";
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 
-import type { NetworkStack } from "#tcpip";
-
-import type { Resolver } from "./dns.ts";
 import { Flow } from "./flow.ts";
 import { serveHttp } from "./http.ts";
+import type { Path, Route } from "./route.ts";
 import { serveSocks } from "./socks.ts";
 import { ByteReader } from "./stream.ts";
 
@@ -28,8 +26,7 @@ export class ProxyServer {
   }
 
   static async listen(
-    stack: NetworkStack,
-    resolver: Resolver,
+    route: Route,
     { host, port }: Listen,
     auth?: ProxyAuth,
   ): Promise<ProxyServer> {
@@ -43,11 +40,22 @@ export class ProxyServer {
         timingSafeEqual(digest(password), digest(auth.password)));
     const server = createServer({ allowHalfOpen: true }, (socket) => {
       clients.add(socket);
+      const controller = new AbortController();
       socket.on("error", () => {});
-      socket.once("close", () => clients.delete(socket));
-      socket.setTimeout(15_000, () => socket.destroy());
+      socket.once("close", () => {
+        clients.delete(socket);
+        controller.abort();
+      });
       const flow = new Flow("TCP", socket);
-      void serve(socket, flow, stack, resolver, authorize).then(
+      void (async () => {
+        const path = await route.take(controller.signal);
+        // A connection ends with the tunnel it went through.
+        path.closed.addEventListener("abort", () => socket.destroy(), {
+          signal: controller.signal,
+        });
+        socket.setTimeout(15_000, () => socket.destroy());
+        await serve(socket, flow, path, controller.signal, authorize);
+      })().then(
         () => flow.end(),
         (error: unknown) => {
           flow.end(error);
@@ -74,12 +82,10 @@ export class ProxyServer {
 async function serve(
   socket: Socket,
   flow: Flow,
-  stack: NetworkStack,
-  resolver: Resolver,
+  { resolver, stack }: Path,
+  signal: AbortSignal,
   authorize?: Authorize,
 ): Promise<void> {
-  const controller = new AbortController();
-  socket.once("close", () => controller.abort());
   const reader = new ByteReader(socket);
   const first = await reader.peek();
   // A client that closes before its first byte, such as a port check, made no connection.
@@ -89,5 +95,5 @@ async function serve(
   }
   // A SOCKS5 greeting starts with version byte 5, an HTTP request with a method name.
   const session = first === 5 ? serveSocks : serveHttp;
-  await session(socket, reader, flow, stack, resolver, controller.signal, authorize);
+  await session(socket, reader, flow, stack, resolver, signal, authorize);
 }

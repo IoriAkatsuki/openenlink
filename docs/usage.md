@@ -95,7 +95,7 @@ A second client that connects with the same account ends the first one's tunnel.
 
 ### Reconnecting
 
-After a dropped tunnel, `serve` reconnects by itself. The delay starts at one second and doubles up to 30 seconds.
+After a dropped tunnel, `serve` reconnects by itself. The delay starts at one second and doubles up to 30 seconds. Connections that were open when the tunnel dropped are closed. The proxy port stays open, and a new connection waits up to a minute for the next tunnel.
 
 When the authorization expires, `serve` renews it using the gateway's refresh token or the remembered credentials. If neither works, it exits with status 3. Run `openenlink login` again.
 

@@ -13,17 +13,16 @@ let tunnelClosed = false;
 const opened = new Set<Flow>();
 let allEnded: (() => void) | undefined;
 
-// Connections that end after this are closed by the tunnel, not by either side.
-export function markTunnelClosed(): void {
+// Ends the flows of a tunnel that closed. `close` destroys their connections, each flow still
+// open logs that the tunnel closed it, and the promise resolves once all of them have.
+export async function endFlows(close: () => void): Promise<void> {
   tunnelClosed = true;
-}
-
-// Resolves once every flow that opened has ended and logged its line.
-export function flowsEnded(): Promise<void> {
-  if (!opened.size) return Promise.resolve();
-  return new Promise((resolve) => {
-    allEnded = resolve;
-  });
+  close();
+  if (opened.size)
+    await new Promise<void>((resolve) => {
+      allEnded = resolve;
+    });
+  tunnelClosed = false;
 }
 
 export function address(host = "", port = 0): string {
