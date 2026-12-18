@@ -64,23 +64,21 @@ export class Resolver {
     if (!lookup) {
       // Shared by every caller, so one closing its connection must not cancel the others; each
       // query still times out on its own.
-      lookup = this.resolve(original, new AbortController().signal).finally(() =>
-        this.pending.delete(original),
-      );
+      lookup = this.resolve(original, new AbortController().signal)
+        .catch((error: unknown) => {
+          if (error instanceof NameError) {
+            if (this.failures.size >= 256) this.failures.delete(this.failures.keys().next().value!);
+            this.failures.set(original, {
+              message: error.message,
+              expires: Date.now() + FAILURE_TTL_MS,
+            });
+          }
+          throw error;
+        })
+        .finally(() => this.pending.delete(original));
       this.pending.set(original, lookup);
     }
-    try {
-      return await lookup;
-    } catch (error) {
-      if (error instanceof NameError) {
-        if (this.failures.size >= 256) this.failures.delete(this.failures.keys().next().value!);
-        this.failures.set(original, {
-          message: error.message,
-          expires: Date.now() + FAILURE_TTL_MS,
-        });
-      }
-      throw error;
-    }
+    return await lookup;
   }
 
   private async resolve(original: string, signal: AbortSignal): Promise<string> {
