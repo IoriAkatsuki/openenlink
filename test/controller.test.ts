@@ -7,6 +7,7 @@ import {
   Controller,
   PolicyError,
   SessionTaken,
+  gatewayEndpoint,
   serverOrigin,
   signature,
   tunnelRules,
@@ -97,6 +98,13 @@ await test("Controller distinguishes expired authorization from malformed replie
       token: "tunnel",
     },
   );
+  assert.deepEqual(gatewayEndpoint("[::1]:8443"), { host: "::1", port: 8443 });
+  assert.deepEqual(gatewayEndpoint("gateway.example.test"), {
+    host: "gateway.example.test",
+    port: 443,
+  });
+  for (const value of ["gateway.example.test/path", "user@gateway.example.test", "gateway.test#x"])
+    assert.throws(() => gatewayEndpoint(value), /Invalid gateway endpoint/);
 });
 
 await test("Controller recognizes expired sessions returned with HTTP 200", async () => {

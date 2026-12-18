@@ -167,6 +167,22 @@ export class Controller {
   }
 }
 
+// A gateway as host:port, the port 443 when left out.
+export function gatewayEndpoint(value: string): { host: string; port: number } {
+  const endpoint = URL.parse("https://" + value);
+  if (
+    !endpoint ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.pathname !== "/" ||
+    endpoint.search ||
+    endpoint.hash
+  ) {
+    throw new Error("Invalid gateway endpoint");
+  }
+  return { host: endpoint.hostname.replace(/^\[|\]$/g, ""), port: Number(endpoint.port || 443) };
+}
+
 export function tunnelRules(rules: Record<string, unknown>): {
   token: string;
   gateways: Gateway[];
@@ -179,22 +195,11 @@ export function tunnelRules(rules: Record<string, unknown>): {
     const gateway = object(entry);
     const parts = text(gateway.ip, "gateway address").split("||");
     if (parts.length !== 3) throw new Error("Controller returned an invalid gateway address");
-    const endpoint = new URL("https://" + parts[0]);
-    if (
-      endpoint.username ||
-      endpoint.password ||
-      endpoint.pathname !== "/" ||
-      endpoint.search ||
-      endpoint.hash
-    ) {
-      throw new Error("Controller returned an invalid gateway endpoint");
-    }
-    const host = endpoint.hostname.replace(/^\[|\]$/g, "");
     const dns =
       gateway.internalDnsResolveStatus === "true" ?
         ipv4Address(text(gateway.dns, "internal DNS"))
       : undefined;
-    return { host, port: Number(endpoint.port || 443), ...(dns ? { dns } : {}) };
+    return { ...gatewayEndpoint(parts[0]), ...(dns ? { dns } : {}) };
   });
   if (!gateways.length) throw new Error("Controller returned no public gateways");
   return { gateways, token: text(rules.token, "tunnel token") };
