@@ -78,7 +78,18 @@ export class Resolver {
         .finally(() => this.pending.delete(original));
       this.pending.set(original, lookup);
     }
-    return await lookup;
+
+    // A caller that gives up stops waiting at once, while the query goes on for the others.
+    const { promise, reject } = Promise.withResolvers<never>();
+    const stop = () => {
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      return await Promise.race([lookup, promise]);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
   }
 
   private async resolve(original: string, signal: AbortSignal): Promise<string> {

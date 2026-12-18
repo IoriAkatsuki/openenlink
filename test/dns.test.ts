@@ -136,6 +136,22 @@ await test("Share one query among concurrent lookups of a name", async () => {
   assert.deepEqual(queries, ["v6only.test"]);
 });
 
+await test("Stop waiting for a shared query when the caller gives up", async () => {
+  const { queries, stack } = fakeStack(
+    new Map([["ok.test", [{ data: "10.1.2.3", type: "A" }]]]),
+    0,
+    100,
+  );
+  const resolver = new Resolver(stack, "10.0.0.53");
+  const leaving = new AbortController();
+  const left = resolver.lookup("ok.test", leaving.signal);
+  const staying = resolver.lookup("ok.test", signal);
+  leaving.abort();
+  await assert.rejects(left, { name: "AbortError" });
+  assert.equal(await staying, "10.1.2.3");
+  assert.deepEqual(queries, ["ok.test"]);
+});
+
 await test("Throw a fresh error for each cached failure", async () => {
   const { stack } = fakeStack(new Map());
   const resolver = new Resolver(stack, "10.0.0.53");
